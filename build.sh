@@ -41,5 +41,5 @@ build_kext() {
 }
 
 ./CASyncFix/freeze_blob/build_blob.sh
-build_kext CASyncFix 0.8.2 1 CASyncFix/kern_start.cpp
+build_kext CASyncFix 0.9.0 1 CASyncFix/kern_start.cpp
 build_kext EETOff 0.4.2 0 EETOff/kern_eetoff.cpp

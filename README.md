@@ -1,10 +1,13 @@
 # CASyncFix
 
 > [!IMPORTANT]
-> **Built for macOS 26.6 Tahoe, build 25G72, Intel (x86_64) only.**
-> The SkyLight patches use fixed addresses of the 25G72 dyld shared cache. On any other build (26.5, 26.7, 27, a
-> different 26.6 build) they find no match and stay off, so the kext does nothing harmful, but it also brings little
-> benefit. Check your build with `sw_vers -buildVersion` before installing, and keep a working EFI before updating macOS.
+> **Full SkyLight support for macOS 26.6 through 26.7.4 (Intel `x86_64` only).**
+> Supported builds: `25G72` (26.6), `25G76` (26.6.1), `25G83` (26.6.2), `25G229` (26.7), `25G241` (26.7.1),
+> `25G332` (26.7.2), `25G342` (26.7.3), and `25G429` (26.7.4).
+> The QuartzCore patches use masked byte patterns that automatically handle struct offset changes across macOS 26
+> builds (including 26.0-26.5.2 and future 26.7.5+ releases). On builds without a matching SkyLight profile, the
+> SkyLight patches stay safely off. Check your build with `sw_vers -buildVersion` before installing, and keep a
+> working EFI before updating macOS.
 
 A [Lilu](https://github.com/acidanthera/Lilu) plugin that removes animation stutter in WindowServer on Intel
 hackintoshes with an Intel iGPU (developed on a Dell Precision 5540, UHD 630, 60 Hz panel). Mission Control,
@@ -19,11 +22,11 @@ stock behaviour on the next boot.
 
 | Patch | Where | Matching | Default |
 |---|---|---|---|
-| Periodic CPU wait | QuartzCore `CA::OGL::new_metal_context` | byte pattern, any build that has it | on |
-| Mid-frame flushes | QuartzCore `CA::OGL::Context::Context` | byte pattern, any build that has it | on (256) |
-| Forced flatten during whole-window animations | SkyLight `ca_window_prep_ingestion_phase` + code cave | fixed 25G72 offsets | on |
-| Window freeze under overload | SkyLight, same cave | fixed 25G72 offsets | off |
-| Present ahead | SkyLight `CDDisplay::present_update` | fixed 25G72 offsets | off |
+| Periodic CPU wait | QuartzCore `CA::OGL::new_metal_context` | masked byte pattern (offset-independent) | on |
+| Mid-frame flushes | QuartzCore `CA::OGL::Context::Context` | masked byte pattern (offset-independent) | on (256) |
+| Forced flatten during whole-window animations | SkyLight `ca_window_prep_ingestion_phase` + code cave | per-build `FzBuildProfile` (`25G72`-`25G429`) | on |
+| Window freeze under overload | SkyLight, same cave | per-build `FzBuildProfile` (`25G72`-`25G429`) | off |
+| Present ahead | SkyLight `CDDisplay::present_update` | per-build `FzBuildProfile` (`25G72`-`25G429`) | off |
 
 ### 1. Periodic CPU wait (`finish_every`)
 
@@ -31,28 +34,32 @@ On GPUs without `MTLGPUFamilyApple3` (every Intel, AMD and NVIDIA Mac), QuartzCo
 `MetalContext::finish_every = 128`, and `MetalContext::set_surface` calls `finish()` (`waitUntilCompleted`) every 128
 render-target switches. AppKit vibrancy and Liquid Glass switch targets about 1300 times per second during Genie or
 Exposé, so WindowServer's main thread blocks about 10 times per second (18.7 ms each on average) and drops to 30 fps.
-The patch sets the immediate to 0, which disables the periodic wait:
+The patch sets the immediate to 0, which disables the periodic wait. Struct offsets (`0xcf5`/`0xcf8` on 26.0,
+`0xd75`/`0xd78` on 26.3, `0xe35`/`0xe38` on 26.6-26.7.4) are matched dynamically with a constraint that the value
+offset equals the flag offset + 3:
 
 ```
-41 F6 87 35 0E 00 00 04 75 0B 41 C7 87 38 0E 00 00 80 00 00 00
-                                               ^^^^^^^^^^^ -> 00 00 00 00
+41 F6 87 <off1:u32> 04 75 0B 41 C7 87 <off1+3:u32> 80 00 00 00
+                                                   ^^^^^^^^^^^ -> 00 00 00 00
 ```
 
 ### 2. Mid-frame flushes (`flush_every`)
 
 `CA::OGL::Context::Context` sets `flush_every = 64`: the command buffer is committed every 64 render-target switches,
 and on Intel each commit goes through the host GPU scheduler in the kernel (about 7% of WindowServer's main thread in
-Mission Control). The default patch raises it to 256. `casyncflush=64` keeps the stock value, `0` commits only at the
-end of the frame.
+Mission Control). The default patch raises it to 256 using a masked pattern anchored on the preceding `1.0f` store
+(`B8 00 00 80 3F`). `casyncflush=64` keeps the stock value, `0` commits only at the end of the frame.
 
 ### 3. Forced flatten (SkyLight)
 
 SkyLight never flattens a window that has WindowServer-aware backdrops (the frontmost window of any app with active
 glass), and unflattens a window whose content changes. During Mission Control, Exposé, Genie, space swipes, window
 drags, Show Desktop and live resize it therefore re-renders whole layer trees every frame, while windows without glass
-are drawn from a cached flattened image. At the point where every flatten decision converges, a small blob copied into
-free space after SkyLight's `__TEXT` forces normal-level windows that are being animated, moved or resized as a whole
-to draw from their flattened image. Content changes are held back and rendered once when the window settles.
+are drawn from a cached flattened image. At the point where every flatten decision converges, a single
+build-independent blob (`3136 B`) is copied into a verified `__TEXT` zero-tail code cave in the main dyld shared
+cache, parameterized at runtime by the active build's `FzBuildProfile` (selected via `kern.osversion`). It forces
+normal-level windows that are being animated, moved or resized as a whole to draw from their flattened image. Content
+changes are held back and rendered once when the window settles.
 
 - Live resize keeps the old image until the resize pauses or ends (like the "show window contents while dragging"
   option off on Windows). `casyncresizehz=N` (1-60) refreshes at N Hz instead, `0` keeps stock resize.
@@ -67,12 +74,15 @@ the Intel path CoreDisplay ignores the present time, so it has no effect there.
 
 ## Requirements
 
-- **macOS 26.6 (25G72)**, Intel CPU, Intel iGPU driving the display.
+- **macOS 26.6-26.7.4** (`25G72`, `25G76`, `25G83`, `25G229`, `25G241`, `25G332`, `25G342`, `25G429`) for full SkyLight
+  support; Intel CPU, Intel iGPU driving the display.
+- On earlier or newer macOS 26 builds without a SkyLight profile, only the QuartzCore patches are active.
 - Lilu 1.7.2 or newer.
 - Recommended: [SharedCacheWire](https://github.com/trungkiengrxer/SharedCacheWire), loaded **last**.
   The shared cache is an APFS-compressed file: once a patched page is resident, an evicted neighbour in the same
-  compression chunk can fail its hash check on page-in and the faulting process gets SIGBUS. SharedCacheWire wires
-  those chunks. This applies to every shared-cache patcher (WhateverGreen, RestrictEvents...), not only this one.
+  compression chunk can fail its hash check on page-in and the faulting process gets SIGBUS. SharedCacheWire hashes
+  and dynamically wires any modified chunk, including the per-build code cave pages. This applies to every
+  shared-cache patcher (WhateverGreen, RestrictEvents...), not only this one.
 
 ## Install (OpenCore)
 
@@ -108,8 +118,9 @@ clang -O2 -framework QuartzCore -o tools/check_patch tools/check_patch.c && ./to
 ```
 
 Expected: `finish_every immediate = 0 -> PATCHED`, `flush_every immediate = 256 -> PATCHED`, `freeze cave: blob present`
-and `forced flatten: ... PATCHED`. The freeze and present-ahead lines say `stock` while those features are off. If
-`forced flatten` says `stock` on 25G72, the kext did not load.
+and `forced flatten: ... PATCHED`. The freeze and present-ahead lines say `stock` while those features are off.
+`tools/check_patch.c` automatically selects the `FzBuildProfile` matching the running build (`sw_vers -buildVersion`).
+If `forced flatten` says `stock` on a supported `25G` build, the kext did not load.
 
 ## Known costs
 
@@ -135,9 +146,9 @@ Output: `build/CASyncFix.kext` (and `build/EETOff.kext`, see below).
 ./Tests/run_all.sh
 ```
 
-Runs every host test on an Intel Mac. Tests that read the real shared cache or call the live SkyLight run only on
-25G72; `freeze_sites_test` also needs the stock cache (boot once with `-casyncoff`), because file reads see the pages
-a loaded CASyncFix has already patched.
+Runs every host test on an Intel Mac. Tests that read the real shared cache or call the live SkyLight run whenever
+the current macOS build has a matching `FzBuildProfile` in `CASyncFix/freeze_sites.hpp`; `freeze_sites_test` also needs
+the stock cache (boot once with `-casyncoff`), because file reads see the pages a loaded CASyncFix has already patched.
 
 ## CI and releases
 
@@ -165,10 +176,11 @@ it compiling and is not part of the releases. Use at your own risk.
 ## Layout
 
 ```
-CASyncFix/           kext source; freeze_blob/ is the position-independent code copied into SkyLight
+CASyncFix/           kext source; freeze_blob/ is the build-independent blob injected into the per-build cave
 EETOff/              experimental EET kext
 Tests/               host tests (run_all.sh)
-tools/               measurement and inspection tools (check_patch, frame pacing scripts...)
+tools/               extract_profile.py (generates FzBuildProfile entries for new macOS 26 builds),
+                     check_patch, frame pacing scripts...
 build.sh             builds both kexts
 ```
 

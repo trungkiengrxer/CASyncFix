@@ -16,18 +16,20 @@
 // Second patch (other page): flush_every 64 -> casyncflush=N (default 256, 64 = stock, 0 = only end-of-frame
 // commit). Fewer mid-frame command-buffer commits through the Intel host scheduler.
 //
-// Third patch (SkyLight, 3 sites + a code cave): freeze the costliest windows for 2 updates when WindowServer's
-// per-frame window preparation exceeds its budget, like macOS 27's WS::Throttling. See freeze_*.hpp and
-// docs/superpowers/specs/2026-11-15-window-freeze-design.md. casyncfreeze=0 off (default since 0.7.0), 1 measure only,
-// 2 on; casyncfreezems=N budget in ms (default 6).
+// Third patch (SkyLight, call/apply sites + a verified fallback code cave): freeze the costliest windows for 2 updates
+// when WindowServer's per-frame window preparation exceeds its budget, like macOS 27's WS::Throttling. See freeze_*.hpp.
+// casyncfreeze=0 off (default since 0.7.0), 1 measure only, 2 on; casyncfreezems=N budget in ms (default 6).
 //
 // Fifth patch (SkyLight, 1 site + the same cave): forced flatten during whole-window animations, see glassMode
 // below and flat_policy.h. casyncglass=0 off, 1 on (default); casyncflathz=N, casyncresizehz=N refresh rates.
 //
 // Fourth patch (SkyLight present_update -> freeze blob): present each frame exactly two refreshes after its
 // CoreAnimation time, so motion is even and CPU + GPU get at least one full refresh. See ahead_patch.hpp.
-// casyncahead=1 on, 0 off (default since 0.6.2: no effect on Intel, see aheadOn); needs the freeze blob. A probe build (FZ_PROBE=1 ./build.sh)
-// logs S, now and the present target of every frame through SkyLight's os_log.
+// casyncahead=1 on, 0 off (default since 0.6.2: no effect on Intel, see aheadOn); needs the freeze blob. A probe build
+// (FZ_PROBE=1 ./build.sh) logs S, now and the present target of every frame through SkyLight's os_log.
+//
+// Multi-build SkyLight support: pluginStart() selects the matching FzBuildProfile for XNU's osversion (e.g. "25G72").
+// If no profile matches the running build, SkyLight patches stay off with an O(1) null check while QuartzCore stays active.
 //
 // Load order: after Lilu, BEFORE SharedCacheWire (which must stay last to wire patched pages).
 //
@@ -44,7 +46,17 @@
 
 #define MODULE_SHORT "casync"
 
+enum : uint32_t {
+    kProfUnresolved = 0,
+    kProfResolving  = 1,
+    kProfResolved   = 2,
+};
+
 static mach_vm_address_t originalCsValidatePage {};
+static const char *kernelOsVersion {nullptr};
+static const FzBuildProfile *activeProfile {nullptr};
+static uint32_t profileState {kProfUnresolved};
+static char prevMismatch[32] {};
 static bool loggedPatch {false};
 static bool loggedFlush {false};
 static uint32_t flushEvery {256};
@@ -69,13 +81,73 @@ static bool loggedGlass {false};
 static uint32_t aheadOn {0};   // effective only with freezeMode != 0: the present code lives in the freeze blob
 static bool loggedAhead[2] {};
 
-// The SkyLight sites sit at fixed page offsets, so the pre-check is O(1).
-static bool skylightCandidate(const uint8_t *page) {
-    if (glassMode != 0 && (fzAt(page, PAGE_SIZE, fzFlat) || fzAt(page, PAGE_SIZE, fzCave)))
+// Resolves the running macOS build profile lazily from XNU's _osversion (populated by launchd via kern.osversion
+// before WindowServer starts). Uses a 3-state atomic latch so only one thread writes activeProfile, and guards
+// against torn copyin of 6-7 char builds (requiring two identical mismatches before latching nullptr).
+// Steady-state cost is two atomic loads (O(1)).
+static const FzBuildProfile *getActiveProfile() {
+    if (__atomic_load_n(&profileState, __ATOMIC_ACQUIRE) == kProfResolved)
+        return __atomic_load_n(&activeProfile, __ATOMIC_RELAXED);
+    const char *ver = __atomic_load_n(&kernelOsVersion, __ATOMIC_ACQUIRE);
+    if (ver == nullptr || ver[0] == '\0')
+        return nullptr;
+    uint32_t expected = kProfUnresolved;
+    if (!__atomic_compare_exchange_n(&profileState, &expected, kProfResolving, false,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        for (int spin = 0; spin < 1024 && expected == kProfResolving; spin++) {
+            __builtin_ia32_pause();
+            expected = __atomic_load_n(&profileState, __ATOMIC_ACQUIRE);
+        }
+        return expected == kProfResolved ? __atomic_load_n(&activeProfile, __ATOMIC_RELAXED) : nullptr;
+    }
+    char snap[32] {};
+    size_t len = 0;
+    while (len < sizeof(snap) - 1 && ver[len] != '\0') {
+        snap[len] = ver[len];
+        len++;
+    }
+    if (len < 5) {
+        __atomic_store_n(&profileState, kProfUnresolved, __ATOMIC_RELEASE);
+        return nullptr;   // wait for full build string (e.g. "25G72")
+    }
+    const FzBuildProfile *matched = fzFindProfile(snap);
+    if (matched != nullptr && !fzProfileCaveValid(*matched))
+        matched = nullptr;
+    if (matched != nullptr) {
+        __atomic_store_n(&activeProfile, matched, __ATOMIC_RELEASE);
+        __atomic_store_n(&profileState, kProfResolved, __ATOMIC_RELEASE);
+        SYSLOG(MODULE_SHORT, "SkyLight profile matched build %s (cave 0x%llx, %u B, rec=%s)",
+               matched->build, matched->caveStart, matched->caveSize,
+               matched->recReg == fzRegRbx ? "rbx" : "r14");
+        return matched;
+    }
+    if (prevMismatch[0] != '\0' && fzStrEq(prevMismatch, snap)) {
+        __atomic_store_n(&activeProfile, nullptr, __ATOMIC_RELEASE);
+        __atomic_store_n(&profileState, kProfResolved, __ATOMIC_RELEASE);
+        SYSLOG(MODULE_SHORT, "no valid SkyLight profile for build %s (SkyLight patches off; QuartzCore active)",
+               snap);
+        return nullptr;
+    }
+    for (size_t i = 0; i < sizeof(prevMismatch); i++) prevMismatch[i] = snap[i];
+    __atomic_store_n(&profileState, kProfUnresolved, __ATOMIC_RELEASE);
+    return nullptr;
+}
+
+// The SkyLight sites sit at fixed page offsets for the active build profile, so the pre-check is O(1).
+static bool skylightCandidate(const FzBuildProfile *p, const uint8_t *page) {
+    if (p == nullptr) return false;
+    const bool wantFlat = glassMode != 0 && p->flat.staticAddr != 0 && p->flat.len != 0;
+    const bool wantCave = wantFlat || freezeMode != 0;
+    if (!wantCave) return false;
+    if (wantFlat && fzAt(page, PAGE_SIZE, p->flat))
         return true;
-    return freezeMode != 0 && (fzAt(page, PAGE_SIZE, fzCallA) || fzAt(page, PAGE_SIZE, fzCallB) ||
-                               fzAt(page, PAGE_SIZE, fzApply) || fzAt(page, PAGE_SIZE, fzCave) ||
-                               (aheadOn && (fzAt(page, PAGE_SIZE, ahPresent) || fzAt(page, PAGE_SIZE, ahNow))));
+    if (fzAt(page, PAGE_SIZE, p->cave))
+        return true;
+    if (freezeMode == 0) return false;
+    for (uint8_t i = 0; i < p->callCount && i < 3; i++)
+        if (fzAt(page, PAGE_SIZE, p->calls[i])) return true;
+    return fzAt(page, PAGE_SIZE, p->apply) ||
+           (aheadOn && (fzAt(page, PAGE_SIZE, p->ahPresent) || fzAt(page, PAGE_SIZE, p->ahNow)));
 }
 
 static void patchedCsValidatePage(vnode_t vnode, memory_object_t pager, memory_object_offset_t pageOffset,
@@ -83,10 +155,11 @@ static void patchedCsValidatePage(vnode_t vnode, memory_object_t pager, memory_o
     FunctionCast(patchedCsValidatePage, originalCsValidatePage)(vnode, pager, pageOffset, data, validated, tainted, nx);
 
     // Hot path: almost every page misses here, before any path lookup.
+    if (vnode == nullptr) return;
     auto page = static_cast<uint8_t *>(const_cast<void *>(data));
-    if (vnode == nullptr ||
-        !(caSyncFindPattern(page, PAGE_SIZE) || (flushEvery != flushStock && flushFindPattern(page, PAGE_SIZE)) ||
-          skylightCandidate(page)))
+    const FzBuildProfile *p = getActiveProfile();
+    if (!(caSyncFindPattern(page, PAGE_SIZE) || (flushEvery != flushStock && flushFindPattern(page, PAGE_SIZE)) ||
+          skylightCandidate(p, page)))
         return;
 
     char path[PATH_MAX];
@@ -100,23 +173,27 @@ static void patchedCsValidatePage(vnode_t vnode, memory_object_t pager, memory_o
     if (flushPatch(page, PAGE_SIZE, flushEvery) && !__atomic_exchange_n(&loggedFlush, true, __ATOMIC_RELAXED)) {
         SYSLOG(MODULE_SHORT, "patched QuartzCore flush_every 64 -> %u in %s at page 0x%llx", flushEvery, path, pageOffset);
     }
-    if (freezeMode != 0 || glassMode != 0) {   // the cave holds the code of both features
+    if (p == nullptr) return;
+
+    const bool wantFlat = glassMode != 0 && p->flat.staticAddr != 0 && p->flat.len != 0;
+    const bool wantCave = wantFlat || freezeMode != 0;
+    if (wantCave) {   // the cave holds the code of both features
         static const char *what[3] {"call sites", "apply site", "code cave"};
-        bool done[3] {freezeMode != 0 && fzPatchCalls(page, PAGE_SIZE, pageOffset),
-                      freezeMode != 0 && fzPatchApply(page, PAGE_SIZE, pageOffset),
-                      fzPatchCave(page, PAGE_SIZE, pageOffset, freezeMode, (uint64_t)freezeBudgetMs * 1000000ULL,
+        bool done[3] {freezeMode != 0 && fzPatchCalls(*p, page, PAGE_SIZE, pageOffset),
+                      freezeMode != 0 && fzPatchApply(*p, page, PAGE_SIZE, pageOffset),
+                      fzPatchCave(*p, page, PAGE_SIZE, pageOffset, freezeMode, (uint64_t)freezeBudgetMs * 1000000ULL,
                                   flatAnimHz, flatResizeHz)};
         for (int i = 0; i < 3; i++)
             if (done[i] && !__atomic_exchange_n(&loggedFreeze[i], true, __ATOMIC_RELAXED))
                 SYSLOG(MODULE_SHORT, "patched SkyLight window freeze %s in %s at page 0x%llx", what[i], path, pageOffset);
     }
-    if (glassMode != 0 && fzPatchFlat(page, PAGE_SIZE, pageOffset) &&
+    if (wantFlat && fzPatchFlat(*p, page, PAGE_SIZE, pageOffset) &&
         !__atomic_exchange_n(&loggedGlass, true, __ATOMIC_RELAXED)) {
         SYSLOG(MODULE_SHORT, "patched SkyLight forced flatten site in %s at page 0x%llx", path, pageOffset);
     }
     if (freezeMode != 0 && aheadOn) {   // calls into the freeze blob (fz_present374/388_thunk)
         static const char *what[2] {"present_update +374", "present_update +388"};
-        bool done[2] {ahPatchPresent(page, PAGE_SIZE, pageOffset), ahPatchNow(page, PAGE_SIZE, pageOffset)};
+        bool done[2] {ahPatchPresent(*p, page, PAGE_SIZE, pageOffset), ahPatchNow(*p, page, PAGE_SIZE, pageOffset)};
         for (int i = 0; i < 2; i++)
             if (done[i] && !__atomic_exchange_n(&loggedAhead[i], true, __ATOMIC_RELAXED))
                 SYSLOG(MODULE_SHORT, "patched SkyLight present-ahead %s in %s at page 0x%llx", what[i], path, pageOffset);
@@ -143,9 +220,19 @@ static void pluginStart() {
     if (PE_parse_boot_argn("casyncahead", &value, sizeof(value)))
         aheadOn = value != 0;
     SYSLOG(MODULE_SHORT, "present ahead %s%s", freezeMode != 0 && aheadOn ? "on" : "off", fzProbe ? " (probe log)" : "");
+
     lilu.onPatcherLoadForce([](void *, KernelPatcher &patcher) {
         if ((lilu.getRunMode() & LiluAPI::RunningNormal) == 0)
             return;
+        auto osvAddr = patcher.solveSymbol(KernelPatcher::KernelID, "_osversion");
+        if (osvAddr != 0) {
+            __atomic_store_n(&kernelOsVersion, reinterpret_cast<const char *>(osvAddr), __ATOMIC_RELEASE);
+            getActiveProfile();
+        } else {
+            patcher.clearError();
+            __atomic_store_n(&profileState, kProfResolved, __ATOMIC_RELEASE);
+            SYSLOG(MODULE_SHORT, "failed to resolve _osversion (SkyLight patches off; QuartzCore active)");
+        }
         KernelPatcher::RouteRequest request("_cs_validate_page", patchedCsValidatePage, originalCsValidatePage);
         if (!patcher.routeMultipleLong(KernelPatcher::KernelID, &request, 1))
             SYSLOG(MODULE_SHORT, "failed to route _cs_validate_page");

@@ -154,6 +154,41 @@ int main(void) {
     fz_force(0, WIN); fz_force(REC, 0);
     check(1, "null record or window: no crash");
 
+    /* Verify FzConfig dynamic struct offsets (e.g. macOS 26.0 / 25A layout: dirty 0xc0, decision 0x6e0, reason 0x6e4,
+       now 0x6f0, pkg dragged 0x110, pkg swipe 0x3d0) without recompiling blob.c. */
+    {
+        FzConfig saved = fz_config;
+        fz_config.recDirtyOff = 0xc0;
+        fz_config.recDecisionOff = 0x6e0;
+        fz_config.recReasonOff = 0x6e4;
+        fz_config.recNowOff = 0x6f0;
+        fz_config.pkgDraggedOff = 0x110;
+        fz_config.pkgSwipeOff = 0x3d0;
+        reset();
+        U32(pkgBuf, 0x110) = 0x23;
+        U8(REC, 0x6e0) = 1;
+        U32(REC, 0x6e4) = FP_REASON_WSA_BACKDROP;
+        DBL(REC, 0x6f0) = now;
+        fz_force(REC, WIN);
+        check(U8(REC, 0x6e0) == 3 && U8(REC, 0x700) == 0,
+              "dynamic FzConfig offsets (25A layout): dragged window forced at 0x6e0 via pkg+0x110");
+        reset();
+        PTR(pkgBuf, 0x3d0) = 1;
+        U8(REC, 0x6e0) = 1;
+        U32(REC, 0x6e4) = FP_REASON_WSA_BACKDROP;
+        DBL(REC, 0x6f0) = now;
+        fz_force(REC, WIN);
+        check(U8(REC, 0x6e0) == 3, "dynamic FzConfig offsets (25A layout): space swipe via pkg+0x3d0");
+        reset();
+        U32(REC, 0xc0) = 0x8;
+        U8(REC, 0x6e0) = 2;
+        U32(REC, 0x6e4) = FP_REASON_CHANGE;
+        DBL(REC, 0x6f0) = now;
+        fz_force(REC, WIN);
+        check(U8(REC, 0x6e0) == 3, "dynamic FzConfig offsets (25A layout): live resize via rec+0xc0");
+        fz_config = saved;
+    }
+
     printf(failures ? "\n%d FAILED\n" : "\nALL PASS\n", failures);
     return failures ? 1 : 0;
 }

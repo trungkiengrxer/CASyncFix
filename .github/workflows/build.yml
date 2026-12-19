@@ -57,5 +57,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           if gh release view "v$VERSION" >/dev/null 2>&1; then echo "v$VERSION already released"; exit 0; fi
-          gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "CASyncFix $VERSION" --notes \
-            "Requires macOS 26.6 (25G72). On any other build the SkyLight patches stay off; see README.md."
+          if [ -f RELEASE_NOTES.md ]; then
+            gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "CASyncFix $VERSION" --notes-file RELEASE_NOTES.md
+          else
+            gh release create "v$VERSION" dist/* --target "$GITHUB_SHA" --title "CASyncFix $VERSION" --notes \
+              "See README.md for supported builds and installation notes."
+          fi

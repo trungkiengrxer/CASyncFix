@@ -1,5 +1,6 @@
 #!/bin/zsh
-# Builds the window-freeze blob and generates ../freeze_blob.inc (bytes + symbol offsets) for the kext.
+# Builds the build-independent window-freeze/forced-flatten/present-ahead blob and generates ../freeze_blob.inc
+# (bytes + symbol offsets) for the kext.
 # The blob is position independent; fz_anchor (thunk.s) must be byte 0. Every __TEXT section after __text is
 # copied too, with its relative placement kept, so rip-relative references stay valid.
 set -euo pipefail
@@ -10,7 +11,7 @@ CFLAGS=(-arch x86_64 -Oz -ffreestanding -fno-stack-protector -fno-builtin -fno-a
         -Wall -Werror -c)
 clang $CFLAGS thunk.s -o $OUT/thunk.o
 clang $CFLAGS blob.c -o $OUT/blob.o
-ld -arch x86_64 -preload -e _fz_apply_thunk -static -no_uuid $OUT/thunk.o $OUT/blob.o -o $OUT/blob.out
+ld -arch x86_64 -preload -e _fz_apply_thunk_r14 -static -no_uuid $OUT/thunk.o $OUT/blob.o -o $OUT/blob.out
 
 # Undefined symbols mean an external reference the cave cannot satisfy.
 if [[ -n "$(nm -u $OUT/blob.out)" ]]; then echo "undefined symbols:"; nm -u $OUT/blob.out; exit 1; fi
@@ -37,13 +38,16 @@ sym() { local a; a=$(nm $OUT/blob.out | awk -v s="$1" '$3==s {print $1}'); [[ -n
   echo "};"
   echo "static constexpr size_t fzBlobLen = $LEN;"
   echo "static constexpr size_t fzOffAnchor = $(sym _fz_anchor);"
-  echo "static constexpr size_t fzOffThunk = $(sym _fz_apply_thunk);"
+  echo "static constexpr size_t fzOffApplyThunkR14 = $(sym _fz_apply_thunk_r14);"
+  echo "static constexpr size_t fzOffApplyThunkRbx = $(sym _fz_apply_thunk_rbx);"
+  echo "static constexpr size_t fzOffApplyOrigInsn = $(sym _fz_apply_orig_insn);"
   echo "static constexpr size_t fzOffResumeJmp = $(sym _fz_resume_jmp);"
   echo "static constexpr size_t fzOffWrapper = $(sym _fz_prepare_wrapper);"
   echo "static constexpr size_t fzOffConfig = $(sym _fz_config);"
   echo "static constexpr size_t fzOffPresent374 = $(sym _fz_present374_thunk);"
   echo "static constexpr size_t fzOffPresent388 = $(sym _fz_present388_thunk);"
-  echo "static constexpr size_t fzOffFlatThunk = $(sym _fz_flat_thunk);"
+  echo "static constexpr size_t fzOffFlatThunkR14 = $(sym _fz_flat_thunk_r14);"
+  echo "static constexpr size_t fzOffFlatThunkRbx = $(sym _fz_flat_thunk_rbx);"
   echo "static constexpr size_t fzOffFlatResumeJmp = $(sym _fz_flat_resume_jmp);"
   echo "static constexpr size_t fzOffForce = $(sym _fz_force);"
   echo "static constexpr int fzProbe = ${FZ_PROBE:-0};"
