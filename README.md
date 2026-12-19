@@ -148,10 +148,19 @@ and push.
 
 ## EETOff (experimental, not released)
 
-`EETOff/` is a separate plain IOKit kext that sets the Energy Efficient Turbo disable bit (bit 19 of `MSR_POWER_CTL`)
-on Intel CPUs with CPUID family 6, model 0x8E, 0x9E, 0xA5 or 0xA6 (Kaby Lake to Comet Lake). It reads the MCHBAR MMIO
-copy of the package power limits, and with `-eetmmiosync` raises it to match the MSR limits (`-eetnommio` skips MMIO). Version 0.3.0 caused a kernel panic at boot; 0.3.1 fixes the cause but has not been boot-tested. It
-is built by CI only to keep it compiling and is not part of the releases. Use at your own risk.
+`EETOff/` is a separate plain IOKit kext (no Lilu) for Intel CPUs with CPUID family 6, model 0x8E, 0x9E, 0xA5 or 0xA6
+(Kaby Lake to Comet Lake). At boot and after every wake it read-modify-writes `MSR_POWER_CTL` (0x1FC):
+
+- sets bit 19, Energy Efficient Turbo disable: single-core turbo reaches ratio 41-42 instead of about 3.7 GHz, at the
+  cost of more heat. `-eeton` leaves EET enabled;
+- clears bit 0, bidirectional PROCHOT: the platform (on Dell, the EC) can no longer pin the CPU to its lowest ratio
+  through PROCHOT#. The CPU's own throttling at TjMax still works, but the EC's protection against VRM overheating and
+  charger or battery overload is gone. `-eetprochot` keeps BD PROCHOT enabled.
+
+Both bits are restored when the kext stops. `-eetoff` disables the kext. `ioreg -r -c EETOff -d1` shows the active
+choices (`EET`, `BD PROCHOT`). Version 0.4.0 removed the 0.3.x MCHBAR MMIO power-limit sync, whose 0.3.0 version
+panicked at boot. 0.4.0 booted fine; 0.4.2 has not been boot-tested. It is built by CI only to keep
+it compiling and is not part of the releases. Use at your own risk.
 
 ## Layout
 

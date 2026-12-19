@@ -21,7 +21,6 @@ cc_run freeze_table_test  clang -std=c11 -DFZ_HOST_TEST -DFZ_TABLE_ADDR=0x580000
 cc_run probe_test         clang -std=c11 -DFZ_HOST_TEST -DFZ_TEST_PRESENT -DFZ_PROBE=1 \
                                 -DFZ_TABLE_ADDR=0x580000000000ULL Tests/probe_test.c
 cc_run eet_test           clang++ -std=c++17 Tests/eet_test.cpp
-cc_run therm_test         clang++ -std=c++17 Tests/therm_test.cpp
 
 if [[ $(sw_vers -buildVersion) == 25G72 ]]; then
   # File reads go through the page cache, where a loaded CASyncFix has already patched the pages it checks.

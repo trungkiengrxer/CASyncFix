@@ -26,6 +26,18 @@ int main() {
     check(eetRestoredValue(0x002C0001ULL, 0x0024005FULL) == 0x00240001ULL, "keeps bits changed after boot");
     check(eetRestoredValue(0x002C005FULL, 0x002C005FULL) == 0x002C005FULL, "keeps EET disabled if it was at boot");
 
+    // EET disable (bit 19) set by default, left alone with -eeton; BD PROCHOT (bit 0) cleared by default, kept with
+    // -eetprochot.
+    check(eetTargetValue(0x0024005FULL, true, true) == 0x002C005EULL, "target: EET off and BD PROCHOT off on 0x0024005F");
+    check(eetTargetValue(0x0024005FULL, true, false) == 0x002C005FULL, "target: BD PROCHOT kept when not requested");
+    check(eetTargetValue(0x0024005FULL, false, true) == 0x0024005EULL, "target: EET left enabled, BD PROCHOT off");
+    check(eetTargetValue(0x002C005FULL, false, true) == 0x002C005EULL, "target: bit 19 untouched when EET is not handled");
+    check(eetTargetValue(0x0024005FULL, false, false) == 0x0024005FULL, "target: nothing requested, nothing changes");
+    check(eetTargetValue(0x002C005EULL, true, true) == 0x002C005EULL, "target: idempotent");
+    check(eetTargetValue(0xFFFFFFFFFFF7FFFFULL, true, true) == 0xFFFFFFFFFFFFFFFEULL, "target: keeps every other bit");
+    check(eetRestoredValue(0x002C005EULL, 0x0024005FULL) == 0x0024005FULL, "restores BD PROCHOT and EET");
+    check(eetRestoredValue(0x002C0000ULL, 0x0024005FULL) == 0x00240001ULL, "restores only bits 0 and 19");
+
     // CPUID gate: GenuineIntel, family 6, KBL/CFL/WHL/CML only.
     check(eetCpuSupported(true, 6, 0x9E), "i7-9850H (CFL-H, 0x9E) supported");
     check(eetCpuSupported(true, 6, 0x8E), "KBL/WHL-U (0x8E) supported");

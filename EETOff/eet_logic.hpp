@@ -6,7 +6,11 @@
 //
 // MSR_POWER_CTL (0x1FC) bit 19 = "Energy Efficient Turbo disable". With EET enabled (BIOS default on
 // this Dell), the CPU picks a ~3.7 GHz "efficient" turbo although XCPM requests ratio 46 and no limit
-// reason is set. Disabling it gives ratio 41-42, the same as Windows on this machine.
+// reason is set. Disabling it gives ratio 41-42, the same as Windows on this machine. Boot-arg -eeton leaves EET enabled.
+//
+// Bit 0 = bidirectional PROCHOT: when set, the platform (Dell EC: VRM heat, charger or battery overload) can
+// assert PROCHOT# and force the CPU to its lowest ratio. Cleared by default; boot-arg -eetprochot keeps it.
+// The CPU's own thermal throttling at TjMax is not affected.
 //
 
 #ifndef eet_logic_hpp
@@ -16,12 +20,19 @@
 
 static constexpr uint32_t kMsrPowerCtl = 0x1FC;
 static constexpr uint64_t kEetDisableBit = 1ULL << 19;
+static constexpr uint64_t kBdProchotBit = 1ULL << 0;
 
 static inline uint64_t eetDisabledValue(uint64_t powerCtl) { return powerCtl | kEetDisableBit; }
 static inline bool eetIsDisabled(uint64_t powerCtl) { return (powerCtl & kEetDisableBit) != 0; }
-// On unload: put back only bit 19 as it was at boot, keep every other bit as it is now.
+// The value to write: EET disabled and BD PROCHOT cleared, each only when requested, every other bit as it is.
+static inline uint64_t eetTargetValue(uint64_t powerCtl, bool eetOff, bool prochotOff) {
+    uint64_t v = eetOff ? eetDisabledValue(powerCtl) : powerCtl;
+    return prochotOff ? v & ~kBdProchotBit : v;
+}
+// On unload: put back only bits 19 and 0 as they were at boot, keep every other bit as it is now.
 static inline uint64_t eetRestoredValue(uint64_t now, uint64_t atBoot) {
-    return (now & ~kEetDisableBit) | (atBoot & kEetDisableBit);
+    const uint64_t mask = kEetDisableBit | kBdProchotBit;
+    return (now & ~mask) | (atBoot & mask);
 }
 
 
