@@ -1,11 +1,11 @@
 # CASyncFix
 
 > [!IMPORTANT]
-> **Full SkyLight support for macOS 26.6 through 26.7.4 (Intel `x86_64` only).**
+> **Full SkyLight support for macOS 26.6 through 26.7.5 (Intel `x86_64` only).**
 > Supported builds: `25G72` (26.6), `25G76` (26.6.1), `25G83` (26.6.2), `25G229` (26.7), `25G241` (26.7.1),
-> `25G332` (26.7.2), `25G342` (26.7.3), and `25G429` (26.7.4).
+> `25G332` (26.7.2), `25G342` (26.7.3), `25G429` (26.7.4), and `25G450` (26.7.5).
 > The QuartzCore patches use masked byte patterns that automatically handle struct offset changes across macOS 26
-> builds (including 26.0-26.5.2 and future 26.7.5+ releases). On builds without a matching SkyLight profile, the
+> builds (including 26.0-26.5.2 and future 26.7.6+ releases). On builds without a matching SkyLight profile, the
 > SkyLight patches stay safely off. Check your build with `sw_vers -buildVersion` before installing, and keep a
 > working EFI before updating macOS.
 
@@ -24,9 +24,9 @@ stock behaviour on the next boot.
 |---|---|---|---|
 | Periodic CPU wait | QuartzCore `CA::OGL::new_metal_context` | masked byte pattern (offset-independent) | on |
 | Mid-frame flushes | QuartzCore `CA::OGL::Context::Context` | masked byte pattern (offset-independent) | on (256) |
-| Forced flatten during whole-window animations | SkyLight `ca_window_prep_ingestion_phase` + code cave | per-build `FzBuildProfile` (`25G72`-`25G429`) | on |
-| Window freeze under overload | SkyLight, same cave | per-build `FzBuildProfile` (`25G72`-`25G429`) | off |
-| Present ahead | SkyLight `CDDisplay::present_update` | per-build `FzBuildProfile` (`25G72`-`25G429`) | off |
+| Forced flatten during whole-window animations | SkyLight `ca_window_prep_ingestion_phase` + code cave | per-build `FzBuildProfile` (`25G72`-`25G450`) | on |
+| Window freeze under overload | SkyLight, same cave | per-build `FzBuildProfile` (`25G72`-`25G450`) | off |
+| Present ahead | SkyLight `CDDisplay::present_update` | per-build `FzBuildProfile` (`25G72`-`25G450`) | off |
 
 ### 1. Periodic CPU wait (`finish_every`)
 
@@ -35,7 +35,7 @@ On GPUs without `MTLGPUFamilyApple3` (every Intel, AMD and NVIDIA Mac), QuartzCo
 render-target switches. AppKit vibrancy and Liquid Glass switch targets about 1300 times per second during Genie or
 Exposé, so WindowServer's main thread blocks about 10 times per second (18.7 ms each on average) and drops to 30 fps.
 The patch sets the immediate to 0, which disables the periodic wait. Struct offsets (`0xcf5`/`0xcf8` on 26.0,
-`0xd75`/`0xd78` on 26.3, `0xe35`/`0xe38` on 26.6-26.7.4) are matched dynamically with a constraint that the value
+`0xd75`/`0xd78` on 26.3, `0xe35`/`0xe38` on 26.6-26.7.5) are matched dynamically with a constraint that the value
 offset equals the flag offset + 3:
 
 ```
@@ -74,7 +74,7 @@ the Intel path CoreDisplay ignores the present time, so it has no effect there.
 
 ## Requirements
 
-- **macOS 26.6-26.7.4** (`25G72`, `25G76`, `25G83`, `25G229`, `25G241`, `25G332`, `25G342`, `25G429`) for full SkyLight
+- **macOS 26.6-26.7.5** (`25G72`, `25G76`, `25G83`, `25G229`, `25G241`, `25G332`, `25G342`, `25G429`, `25G450`) for full SkyLight
   support; Intel CPU, Intel iGPU driving the display.
 - On earlier or newer macOS 26 builds without a SkyLight profile, only the QuartzCore patches are active.
 - Lilu 1.7.2 or newer.

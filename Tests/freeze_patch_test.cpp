@@ -44,7 +44,7 @@ int main() {
     // Profile lookup API & full-table validation across every shipped FzBuildProfile
     const FzBuildProfile *p25g72 = fzFindProfile("25G72");
     check(p25g72 != nullptr && strcmp(p25g72->build, "25G72") == 0, "fzFindProfile matches 25G72");
-    check(fzProfileCount == 8, "fzProfiles contains all 8 verified 25G builds (25G72..25G429)");
+    check(fzProfileCount == 9, "fzProfiles contains all 9 verified 25G builds (25G72..25G450)");
     check(fzFindProfile("99Z999") == nullptr && fzFindProfile("") == nullptr && fzFindProfile(nullptr) == nullptr,
           "fzFindProfile rejects unknown / empty / null builds");
     if (!p25g72) return 1;
