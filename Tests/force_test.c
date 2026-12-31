@@ -8,7 +8,7 @@
 
 #include <stdint.h>
 
-uintptr_t fz_test_session;                             // value of __sessionControlRef
+uintptr_t fz_test_session, fz_test_slot;                             // value of __sessionControlRef
 static _Bool testChanged;
 _Bool fz_test_change_detected(void *policy, uint32_t *why) { (void)policy; (void)why; return testChanged; }
 
@@ -60,6 +60,7 @@ static uint8_t update(uint8_t d, uint32_t reason) {
 }
 
 int main(void) {
+    fz_config.animHz = 0; fz_config.resizeHz = FP_RESIZE_FREEZE;   // the old defaults
     reset();
     check(update(1, FP_REASON_WSA_BACKDROP) == 1 && update(1, FP_REASON_WSA_BACKDROP) == 1 &&
           update(2, FP_REASON_CHANGE) == 2 && update(4, FP_REASON_EXPOSE) == 4,
@@ -139,7 +140,37 @@ int main(void) {
     U32(REC, 0xc8) = 0x8;
     check(update(2, FP_REASON_CHANGE) == 3, "resize goes on: old image again");
     U32(REC, 0xc8) = 0x10000;
-    check(update(2, FP_REASON_CHANGE) == 2, "no size change in this update: SkyLight's decision is back");
+    check(update(2, FP_REASON_CHANGE) == 3, "an update between two resize steps: still the image");
+    now += FM_HOLD;
+    check(update(2, FP_REASON_CHANGE) == 2, "no size change for longer than the hold: SkyLight's decision is back");
+
+    fz_config.resizeHz = FP_RESIZE_HZ_DEFAULT; fz_config.animHz = FP_REFRESH_HZ_DEFAULT;    // the defaults
+    reset();
+    int other = 0;
+    for (int i = 0; i < 600; i++) {
+        U32(REC, 0xc8) = i % 12 ? 0x8 : 0x10000;        // from the left edge, some updates without a new size
+        if (i % 12) DBL(WIN, 0x4f8) -= 3;
+        other += update(i & 1 ? 1 : 2, i & 1 ? FP_REASON_WSA_BACKDROP : FP_REASON_CHANGE) != (i & 1 ? 1 : 2);
+    }
+    check(other == 0, "live resize the chip keeps up with: every update as SkyLight wants it");
+    now += 1;
+    DBL(WIN, 0x4f8) += 1; U32(REC, 0xc8) = 0; update(2, FP_REASON_CHANGE); DBL(WIN, 0x4f8) += 1;
+    check(update(2, FP_REASON_CHANGE) == 3, "the same window moved afterwards: from the image again");
+    reset(); now += 200;
+    int img = 0, fresh4 = 0, between = 0;
+    for (int i = 0; i < 300; i++) {
+        U32(REC, 0xc8) = i % 8 == 7 ? 0x10000 : 0x8;
+        uint8_t d = update(2, FP_REASON_CHANGE);
+        img += d == 3; fresh4 += d == 4; between += i % 8 == 7 && i > 40 && d == 2;
+        if (i < 24 || d != 3) now += 1.0 / 60;          // drawing the window takes two frames
+    }
+    check(img > 150 && fresh4 > 20 && between == 0, "a chip that is too slow: from the image, refreshed now and then, also between two steps");
+    printf("  %d from the image, %d refreshes of 300\n", img, fresh4);
+    U32(REC, 0xc8) = 0x10000; now += FM_HOLD;
+    check(update(3, FP_REASON_CHANGE) != 2 && update(2, FP_REASON_CHANGE) == 2, "resize over: SkyLight's decision is back");
+    reset(); PTR(exposeBuf, 0xe0) = 1; U32(REC, 0xc8) = 0x8;
+    check(update(2, FP_REASON_CHANGE) == 3, "resized by its app during Mission Control: from the image like the others");
+    fz_config.animHz = 0; fz_config.resizeHz = FP_RESIZE_FREEZE;
 
     reset();    // live resize of the frontmost glass window: SkyLight says 1 (wsa-backdrop), and its change test may
     testChanged = 0;                                // not see a change; the resize itself is the change

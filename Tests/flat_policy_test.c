@@ -68,7 +68,7 @@ int main(void) {
     check(ticks >= 36 && ticks <= 44, "about hz ticks per second at 60 Hz (4 Hz, 10 s)");
     check(never == 0, "refresh rate 0: content is never re-rendered while animated");
     check(!fpTick(-1.0, 4) && !fpTick(0.0 / 0.0, 4), "negative or NaN time never ticks");
-    check(FP_REFRESH_HZ_DEFAULT == 0, "refresh is off by default");
+    check(FP_REFRESH_HZ_DEFAULT == 30, "content refresh while animated is on by default");
 
     // Window drag: the dragged window id SkyLight keeps in its session package data.
     check(fpDragged(0x23, 0x23) && !fpDragged(0x23, 0x42) && !fpDragged(0x23, 0) && !fpDragged(0, 0),
@@ -77,8 +77,7 @@ int main(void) {
     // Live resize: the size-changed dirty bit, only when resize handling is on.
     check(fpResizing(0x8, 15) && fpResizing(0x10008, 15), "geometry dirty bit set: resizing");
     check(!fpResizing(0x10000, 15) && !fpResizing(0, 15) && !fpResizing(0x8, 0), "no geometry bit, or resize rate 0: not resizing");
-    check(FP_RESIZE_HZ_DEFAULT == FP_RESIZE_FREEZE && FP_RESIZE_FREEZE > 60,
-          "live resize by default: the old image until the resize pauses or ends (15 Hz looked jerky on 0.8.1)");
+    check(FP_RESIZE_HZ_DEFAULT == 15, "live resize from an image: 15 refreshes a second");
     int freezeTicks = 0;
     for (int f = 0; f < 600; f++) freezeTicks += fpTick(1234.5678 + f / 60.0, FP_RESIZE_FREEZE);
     check(freezeTicks == 0 && fpResizing(0x8, FP_RESIZE_FREEZE), "freeze rate: resize handling on, never a tick");
@@ -89,26 +88,32 @@ int main(void) {
     static FmTable t;
     fmInit(&t);
     check(t.magic == FM_MAGIC && t.n == 0, "motion table starts empty");
-    check(!fmUpdate(&t, 0x1000, 361, 312, 10.000), "first sight of a window: baseline, not moving");
-    check(!fmUpdate(&t, 0x1000, 361, 312, 10.016), "same origin: not moving");
-    check(fmUpdate(&t, 0x1000, 323, 335, 10.033), "origin changed between consecutive updates: moving");
-    check(fmUpdate(&t, 0x1000, 5, 540, 10.050), "still moving");
-    check(fmUpdate(&t, 0x1000, 5, 540, 10.100), "a short pause keeps it moving (hold)");
-    check(!fmUpdate(&t, 0x1000, 5, 540, 10.050 + FM_HOLD + 0.01), "no change for longer than the hold: stopped");
-    check(!fmUpdate(&t, 0x2000, 100, 100, 10.3) && !fmUpdate(&t, 0x1000, 5, 540, 10.3),
+    check(!fmUpdate(&t, 0x1000, 361, 312, 10.000, 0), "first sight of a window: baseline, not moving");
+    check(!fmUpdate(&t, 0x1000, 361, 312, 10.016, 0), "same origin: not moving");
+    check(fmUpdate(&t, 0x1000, 323, 335, 10.033, 0), "origin changed between consecutive updates: moving");
+    check(fmUpdate(&t, 0x1000, 5, 540, 10.050, 0), "still moving");
+    check(fmUpdate(&t, 0x1000, 5, 540, 10.100, 0), "a short pause keeps it moving (hold)");
+    check(!fmUpdate(&t, 0x1000, 5, 540, 10.050 + FM_HOLD + 0.01, 0), "no change for longer than the hold: stopped");
+    check(!fmUpdate(&t, 0x2000, 100, 100, 10.3, 0) && !fmUpdate(&t, 0x1000, 5, 540, 10.3, 0),
           "another window is tracked separately");
-    check(fmUpdate(&t, 0x2000, 100, 101, 10.316) && !fmUpdate(&t, 0x1000, 5, 540, 10.316),
+    check(fmUpdate(&t, 0x2000, 100, 101, 10.316, 0) && !fmUpdate(&t, 0x1000, 5, 540, 10.316, 0),
           "only the window that moved is moving");
-    check(!fmUpdate(&t, 0x1000, 900, 900, 10.316 + FM_GAP + 0.1),
+    check(!fmUpdate(&t, 0x1000, 900, 900, 10.316 + FM_GAP + 0.1, 0),
           "new origin after not being asked about for a while: new baseline, not moving");
-    check(fmUpdate(&t, 0x1000, 901, 900, 10.316 + FM_GAP + 0.116), "and a change right after that is motion again");
+    check(fmUpdate(&t, 0x1000, 901, 900, 10.316 + FM_GAP + 0.116, 0), "and a change right after that is motion again");
 
     static FmTable full;
     fmInit(&full);
-    for (int i = 0; i < FM_MAX; i++) fmUpdate(&full, 0x100 + i, i, i, 20.0);
-    check(full.n == FM_MAX && !fmUpdate(&full, 0x9000, 1, 1, 20.1) && full.n == FM_MAX,
+    for (int i = 0; i < FM_MAX; i++) fmUpdate(&full, 0x100 + i, i, i, 20.0, 0);
+    check(full.n == FM_MAX && !fmUpdate(&full, 0x9000, 1, 1, 20.1, 0) && full.n == FM_MAX,
           "full table with recent entries: an unknown window is not tracked, nothing is overwritten");
-    check(!fmUpdate(&full, 0x9000, 1, 1, 20.0 + FM_FORGET + 1) && fmUpdate(&full, 0x9000, 2, 1, 20.0 + FM_FORGET + 1.016),
+    FmTable rz; fmInit(&rz);
+    check(!fmUpdate(&rz, 0x1000, 10, 10, 30.0, 1) && !fmUpdate(&rz, 0x1000, 5, 10, 30.016, 1) && !fmUpdate(&rz, 0x1000, 5, 10, 30.033, 0),
+          "resized at its left edge, drawn directly: the new origin is no movement, now or in the update after");
+    check(fmUpdate(&rz, 0x1000, 5, 10, 30.05, 2) && fmUpdate(&rz, 0x1000, 5, 10, 30.066, 0) && fmUpdate(&rz, 0x1000, 5, 10, 30.18, 0),
+          "resized and drawn from an image: also in the updates between two steps");
+    check(!fmUpdate(&rz, 0x1000, 5, 10, 30.05 + FM_HOLD + 0.01, 0), "until the resize pauses");
+    check(!fmUpdate(&full, 0x9000, 1, 1, 20.0 + FM_FORGET + 1, 0) && fmUpdate(&full, 0x9000, 2, 1, 20.0 + FM_FORGET + 1.016, 0),
           "full table with stale entries: the oldest slot is reused");
 
     printf(failures ? "\n%d FAILED\n" : "\nALL PASS\n", failures);

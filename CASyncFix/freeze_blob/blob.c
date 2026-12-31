@@ -18,6 +18,17 @@
 
 #include "../freeze_policy.h"
 #include "../flat_policy.h"
+#include "../flat_live.h"
+
+/* The window freeze (casyncfreeze, off since 0.7.0) is left out, its hooks only pass the call on. The room in the
+   cave (3616 bytes in the smallest) goes to flat_live.h. -DFZ_FREEZE=1 builds it in. */
+#ifndef FZ_FREEZE
+#ifdef FZ_HOST_TEST
+#define FZ_FREEZE 1
+#else
+#define FZ_FREEZE 0
+#endif
+#endif
 
 #define FZ_CONFIG_MAGIC 0x46434647u      /* "FCFG" */
 #define FZ_TAG 242
@@ -143,6 +154,7 @@ static inline void *fz_rt(int64_t delta) {
 #define FZ_DEFAULT_LOG     (*(const void **)fz_rt(FZ_CFG->offDefaultLog))
 #define FZ_PROBE_FORMAT    ((const char *)fz_rt(FZ_CFG->offProbeFmt))
 
+#if FZ_FREEZE   /* without the freeze the compiler asks for neither; if it ever does, build_blob.sh stops at "undefined symbols" */
 /* The compiler may emit calls to these for struct/array operations; keep them inside the blob. */
 #undef memset
 #undef memcpy
@@ -156,6 +168,7 @@ __attribute__((used)) void *memcpy(void *d, const void *s, unsigned long n) {
     __asm__ volatile("rep movsb" : "+D"(d), "+S"(s), "+c"(n) : : "memory");
     return r;
 }
+#endif
 #endif
 
 /* Our private zero-filled region at `want` (it starts exactly there and carries FZ_TAG), else 0. Allocates it once
@@ -180,6 +193,7 @@ static void *fz_region_at(mach_vm_address_t want, mach_vm_size_t bytes, int *fre
     return (void *)want;
 }
 
+#if FZ_FREEZE
 /* The freeze table at addr, initialised on first use. */
 static FzTable *fz_table_at(mach_vm_address_t want) {
     int fresh;
@@ -194,10 +208,14 @@ __attribute__((used)) FzTable *fz_table(void) {
     if (FZ_CFG->magic != FZ_CONFIG_MAGIC) return 0;
     return fz_table_at(FZ_TABLE_ADDR);
 }
+#endif
 
 #ifndef FZ_HOST_TEST
 /* Replaces `callq ca_prepare_begin_window_update` at call sites in prepare_coreanimation (same signature). */
 __attribute__((used)) _Bool fz_prepare_wrapper(void *window, void *state, _Bool flag) {
+#if !FZ_FREEZE
+    return FZ_ORIG_PREPARE(window, state, flag);
+#else
     FzTable *t = fz_table();
     if (!t) return FZ_ORIG_PREPARE(window, state, flag);
     uint64_t t0 = FZ_TIME();
@@ -205,6 +223,7 @@ __attribute__((used)) _Bool fz_prepare_wrapper(void *window, void *state, _Bool 
     uintptr_t rec = *(uintptr_t *)((char *)window + 0x18);
     if (rec) fzRecord(t, rec, FZ_TIME() - t0);
     return r;
+#endif
 }
 #endif
 
@@ -248,6 +267,9 @@ __attribute__((used)) double fz_present388(void *display) {
 /* Called by fz_apply_thunk_{r14,rbx} with rec at the apply site in ca_window_prep_ingestion_phase, before SkyLight
    reads the dirty word [rec+recDirtyOff] and applies the flatten properties. */
 __attribute__((used)) void fz_apply_rec(uintptr_t rec) {
+#if !FZ_FREEZE
+    (void)rec;
+#else
     FzTable *t = fz_table();
     if (!t || !rec) return;
     uintptr_t *mode = (uintptr_t *)(rec + FZ_CFG->recModeOff);
@@ -259,6 +281,7 @@ __attribute__((used)) void fz_apply_rec(uintptr_t rec) {
     *flags0 = (uint8_t)((*flags0 & 0x7f) | (a.flatten << 7));
     *flags1 = (uint8_t)((*flags1 & 0xfe) | a.reflatten);
     *(uint32_t *)(rec + FZ_CFG->recDirtyOff) |= a.dirty;
+#endif
 }
 #endif
 
@@ -289,16 +312,45 @@ static int fz_session_animating(uint32_t wid) {
     return pkg && (*(uintptr_t *)(pkg + FZ_CFG->pkgSwipeOff) || fpDragged(wid, *(uint32_t *)(pkg + FZ_CFG->pkgDraggedOff)));
 }
 
-/* The window moved on screen since the last update we were asked about it (Show Desktop...). Costs one
-   mach_vm_region trap to find the table, so callers ask only for windows SkyLight is about to re-render. */
-static int fz_window_moving(uintptr_t rec, uintptr_t win, double now) {
+/* Two private pages: motion tracking and the refresh turns (flat_live.h). A fresh region is zero-filled. */
+typedef struct {
+    FmTable fm;
+    FlState fl;
+    FlSize rz;
+} FzFlat;
+_Static_assert(sizeof(FzFlat) <= 8192, "two pages");
+
+/* Finding the pages took one message to the kernel per window and update, all day long. The blob has no writable
+   memory of its own to note that they are there, so the note is in the calling thread: slot 250 of its data (the numbers up
+   to 255 are handed out by Apple by hand; nothing in the shared cache of 26.7.4 touches 125 to 255 apart from 231). Only
+   an empty slot is written, and only our own address in it is believed. */
+#ifdef FZ_HOST_TEST
+extern uintptr_t fz_test_slot;
+#define FZ_SLOT fz_test_slot
+#else
+#define FZ_SLOT (*(uintptr_t __attribute__((address_space(256))) *)(250 * 8))
+#endif
+
+static FzFlat *fz_flat(void) {
     int fresh;
-    FmTable *t = (FmTable *)fz_region_at(FM_TABLE_ADDR, sizeof(FmTable), &fresh);
+    uintptr_t slot = FZ_SLOT;
+    if (slot == FM_TABLE_ADDR) return (FzFlat *)slot;
+    FzFlat *t = (FzFlat *)fz_region_at(FM_TABLE_ADDR, sizeof(FzFlat), &fresh);
     if (!t) return 0;
-    if (fresh) t->magic = FM_MAGIC;     /* a fresh region is zero-filled: same state as fmInit, without the loop */
-    if (t->magic != FM_MAGIC) return 0;
+    if (fresh) t->fm.magic = FM_MAGIC;
+    if (t->fm.magic != FM_MAGIC) return 0;
+    if (!slot) FZ_SLOT = (uintptr_t)t;
+    return t;
+}
+
+/* The window moved on screen since the last update we were asked about it (Show Desktop...), or it is being resized and drawn
+   from its image. */
+static int fz_window_moving(uintptr_t rec, uintptr_t win, double now, int resizing) {
+    FzFlat *t = fz_flat();
+    if (!t) return 0;
+    if (resizing) resizing = FZ_CFG->resizeHz >= FP_RESIZE_FREEZE || flResize(&t->rz, now) ? 2 : 1;
     /* [win+0x498]: the window's aggregate CATransform3D (_XGetWindowTransform key 0x7fffff00), +0x60/+0x68 = m41/m42. */
-    return fmUpdate(t, rec, *(double *)(win + 0x4f8), *(double *)(win + 0x500), now);
+    return fmUpdate(&t->fm, rec, *(double *)(win + 0x4f8), *(double *)(win + 0x500), now, resizing);
 }
 
 /* Called by fz_flat_thunk_{r14,rbx} at the flatten-decision convergence point in ca_window_prep_ingestion_phase,
@@ -314,8 +366,8 @@ __attribute__((used)) void fz_force(uintptr_t rec, uintptr_t win) {
     if (!fpEligible(d, *reason)) return;
     double now = *(double *)(rec + FZ_CFG->recNowOff);
     int resizing = fpResizing(*(uint32_t *)(rec + FZ_CFG->recDirtyOff), FZ_CFG->resizeHz);
-    if (!resizing && !*(uintptr_t *)(win + 0x878) && !fz_session_animating(*(uint32_t *)rec) &&   /* 0x878: mesh warp */
-        (d == 3 || !fz_window_moving(rec, win, now))) {
+    if (!*(uintptr_t *)(win + 0x878) && !fz_session_animating(*(uint32_t *)rec) &&   /* 0x878: mesh warp */
+        ((d == 3 && !resizing) || !fz_window_moving(rec, win, now, resizing))) {
         *decision = fpAfter(d, prevPending);
         return;
     }
@@ -326,7 +378,12 @@ __attribute__((used)) void fz_force(uintptr_t rec, uintptr_t win) {
         uint32_t why = 0;
         changedNow = FZ_CHANGE_DETECTED((void *)(rec + FZ_CFG->recPolicyOff), &why);
     }
-    FpResult r = fpResolve(d, *reason, prevD, prevPending, changedNow, fpTick(now, resizing ? FZ_CFG->resizeHz : FZ_CFG->animHz));
+    int tick = 0;
+    if ((changedNow || prevPending) && (prevD == 3 || prevD == 4)) {
+        FzFlat *t = fz_flat();
+        tick = t && flAllow(&t->fl, rec, now, resizing ? FZ_CFG->resizeHz : FZ_CFG->animHz, resizing);
+    }
+    FpResult r = fpResolve(d, *reason, prevD, prevPending, changedNow, tick);
     *decision = r.decision;
     if (r.pending) *reason |= FP_REASON_PENDING;
 }

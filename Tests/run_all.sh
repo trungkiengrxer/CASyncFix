@@ -16,6 +16,7 @@ cc_run freeze_patch_test  clang++ -std=c++17 Tests/freeze_patch_test.cpp
 cc_run ahead_patch_test   clang++ -std=c++17 Tests/ahead_patch_test.cpp
 cc_run freeze_policy_test clang++ -std=c++17 Tests/freeze_policy_test.cpp
 cc_run flat_policy_test   clang -std=c11 Tests/flat_policy_test.c
+cc_run flat_live_test     clang -std=gnu11 Tests/flat_live_test.c
 cc_run force_test         clang -std=c11 -DFZ_HOST_TEST -DFZ_TEST_FORCE -DFZ_TABLE_ADDR=0x580000000000ULL \
                                 -DFM_TABLE_ADDR=0x580100000000ULL Tests/force_test.c
 cc_run freeze_table_test  clang -std=c11 -DFZ_HOST_TEST -DFZ_TABLE_ADDR=0x580000000000ULL Tests/freeze_table_test.c

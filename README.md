@@ -13,6 +13,7 @@ A [Lilu](https://github.com/acidanthera/Lilu) plugin that removes animation stut
 hackintoshes with an Intel iGPU (developed on a Dell Precision 5540, UHD 630, 60 Hz panel). Mission Control,
 App Exposé, Genie/Scale minimize, Show Desktop, space swipes and live resize run at a steady frame rate in apps that
 use Liquid Glass and vibrancy (Safari, Mail, Music, Weather...), which stock macOS drops to about 30 fps on these GPUs.
+Windows keep updating their content while they are animated, moved or resized.
 
 The kext patches code pages of the dyld shared cache in memory as they are paged in (a `_cs_validate_page` route,
 the same mechanism as RestrictEvents and FeatureUnlock). Nothing on disk is modified, and removing the kext restores
@@ -25,8 +26,8 @@ stock behaviour on the next boot.
 | Periodic CPU wait | QuartzCore `CA::OGL::new_metal_context` | masked byte pattern (offset-independent) | on |
 | Mid-frame flushes | QuartzCore `CA::OGL::Context::Context` | masked byte pattern (offset-independent) | on (256) |
 | Forced flatten during whole-window animations | SkyLight `ca_window_prep_ingestion_phase` + code cave | per-build `FzBuildProfile` (`25G72`-`25G450`) | on |
-| Window freeze under overload | SkyLight, same cave | per-build `FzBuildProfile` (`25G72`-`25G450`) | off |
-| Present ahead | SkyLight `CDDisplay::present_update` | per-build `FzBuildProfile` (`25G72`-`25G450`) | off |
+| Window freeze under overload | SkyLight, same cave | per-build `FzBuildProfile` (`25G72`-`25G450`) | off, not built in |
+| Present ahead | SkyLight `CDDisplay::present_update` | per-build `FzBuildProfile` (`25G72`-`25G450`) | off, not built in |
 
 ### 1. Periodic CPU wait (`finish_every`)
 
@@ -56,21 +57,26 @@ SkyLight never flattens a window that has WindowServer-aware backdrops (the fron
 glass), and unflattens a window whose content changes. During Mission Control, Exposé, Genie, space swipes, window
 drags, Show Desktop and live resize it therefore re-renders whole layer trees every frame, while windows without glass
 are drawn from a cached flattened image. At the point where every flatten decision converges, a single
-build-independent blob (`3136 B`) is copied into a verified `__TEXT` zero-tail code cave in the main dyld shared
+build-independent blob (about `3.6 KB`) is copied into a verified `__TEXT` zero-tail code cave in the main dyld shared
 cache, parameterized at runtime by the active build's `FzBuildProfile` (selected via `kern.osversion`). It forces
-normal-level windows that are being animated, moved or resized as a whole to draw from their flattened image. Content
-changes are held back and rendered once when the window settles.
+normal-level windows that are being animated, moved or resized as a whole to draw from their flattened image.
 
-- Live resize keeps the old image until the resize pauses or ends (like the "show window contents while dragging"
-  option off on Windows). `casyncresizehz=N` (1-60) refreshes at N Hz instead, `0` keeps stock resize.
-- `casyncflathz=N` (0-60) refreshes window content N times per second during animations. Default 0 (frozen).
+- Content stays live: every window keeps refreshing while it is animated or moved, at most one window per frame, taking
+  turns. The time between two refreshes follows what the GPU keeps up with (between 6 and 30 per second in total,
+  `flat_live.h`). `casyncflathz=N` (1-60) sets the most refreshes per second, `0` holds every change back until the window
+  settles, as up to 0.9.1.
+- Live resize is rendered directly. Only when 8 of 24 steps come late it draws from the image, refreshed 15 times per second
+  (`casyncresizehz=N`). `casyncresizehz=61` keeps the old image until the resize pauses or ends, as up to 0.9.1 (like the
+  "show window contents while dragging" option off on Windows), `0` keeps stock resize.
 
-### 4. Window freeze and present ahead (off)
+### 4. Window freeze and present ahead (off, not built in)
 
 Experimental features kept for testing. The freeze measures window preparation time per frame and freezes the costliest
 windows for 2 updates when the frame exceeds its budget (`casyncfreeze=2`, budget `casyncfreezems=N`, default 6 ms).
 Present ahead presents each frame two refreshes after its CoreAnimation time (`casyncahead=1`, needs the freeze). On
-the Intel path CoreDisplay ignores the present time, so it has no effect there.
+the Intel path CoreDisplay ignores the present time, so it has no effect there. The live content code needs their room in
+the code cave, so both options do nothing unless the blob is built with `FZ_FREEZE=1`, and that blob (about 4.8 KB) does not fit
+the caves of the current profiles.
 
 ## Requirements
 
@@ -99,11 +105,11 @@ To disable temporarily, add the boot-arg `-casyncoff`. To remove, set `Enabled =
 | `-casyncoff` | disable the plugin | |
 | `casyncflush=N` | `flush_every`: 64 = stock (not patched), 0 = end-of-frame only | 256 |
 | `casyncglass=N` | forced flatten: 1 on, 0 off | 1 |
-| `casyncflathz=N` | content refresh during animations, 0-60 Hz, 0 = frozen | 0 |
-| `casyncresizehz=N` | live resize: 0 = stock, 1-60 = refresh rate, 61 = old image until the resize pauses | 61 |
-| `casyncfreeze=N` | window freeze: 0 off, 1 measure only, 2 on | 0 |
+| `casyncflathz=N` | most content refreshes per second during animations, 0-60, 0 = frozen | 30 |
+| `casyncresizehz=N` | live resize when the GPU is too slow to render it: 0 = never from the image, 1-60 = refresh rate of the image, 61 = always the old image until the resize pauses | 15 |
+| `casyncfreeze=N` | window freeze: 0 off, 1 measure only, 2 on (only with a blob built with `FZ_FREEZE=1`) | 0 |
 | `casyncfreezems=N` | freeze budget in ms (1-100) | 6 |
-| `casyncahead=N` | present ahead: 1 on (needs `casyncfreeze=2`) | 0 |
+| `casyncahead=N` | present ahead: 1 on (needs `casyncfreeze=2` and that blob) | 0 |
 
 ## Verify
 
@@ -124,8 +130,7 @@ If `forced flatten` says `stock` on a supported `25G` build, the kext did not lo
 
 ## Known costs
 
-- While a window is forced flat, its content may lag behind until the animation ends (or refreshes at
-  `casyncflathz`). Live resize shows the old image until you pause.
+- While a window is forced flat, its content may lag some frames behind; the more windows change at once, the more.
 - Tools that read other processes' memory (ReportCrash, Instruments) can be killed when they touch a patched shared-cache
   page. This is common to all shared-cache patchers.
 

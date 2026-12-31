@@ -24,7 +24,7 @@ FT_RBX=$(val fzOffFlatThunkRbx)
 FR=$(val fzOffFlatResumeJmp)
 FIRST=$(( 16#$(nm $OUT/blob.out | awk '$3=="_fz_anchor" {print $1}') ))
 CFG_ADDR=$(( FIRST + CONFIG ))
-MAX_LEN=$(( ${FZ_PROBE:-0} == 1 ? 3500 : 3400 ))
+MAX_LEN=3616   # the smallest cave in freeze_sites.hpp (25G83 to 25G332)
 
 check "blob fits fallback caves (<= $MAX_LEN bytes, got $LEN)" "(( LEN <= MAX_LEN ))"
 check "fz_anchor is byte 0" "(( ANCHOR == 0 ))"
@@ -62,15 +62,14 @@ cfg_slots=(
   "winSpillOff 0x18"
   "offVmRegion 0x20"
   "offVmAllocate 0x28"
-  "offTime 0x30"
   "offTaskSelf 0x38"
-  "offAlwaysMode 0x40"
   "offOrigPrepare 0x48"
   "offNextVbl 0x58"
   "offSessionRef 0x80"
   "offChangeDetected 0x88"
   "offFlatOnce 0x90"
 )
+[[ ${FZ_FREEZE:-0} == 1 ]] && cfg_slots+=("offTime 0x30" "offAlwaysMode 0x40")   # only the window freeze reads these
 [[ ${FZ_PROBE:-0} == 1 ]] && cfg_slots+=(
   "offNow 0x50"
   "offOsLogImpl 0x60"

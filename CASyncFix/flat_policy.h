@@ -23,9 +23,10 @@
    image is reused in between; 0 = live resize is left to SkyLight (boot-arg casyncresizehz). 0.8.1 shipped 15: the
    user saw resize stutter in some apps (the content only follows the window 15 times per second) and asked for the
    content to be redrawn only when the resize is over, hence FP_RESIZE_FREEZE. */
-#define FP_REFRESH_HZ_DEFAULT 0
+#define FP_REFRESH_HZ_DEFAULT 30      /* content stays live, see flat_live.h; 0 = frozen, the default up to 0.9.1 */
 #define FP_RESIZE_FREEZE 61         /* resize rate above 60: no refresh, the old image until the resize pauses or ends */
-#define FP_RESIZE_HZ_DEFAULT FP_RESIZE_FREEZE
+#define FP_RESIZE_HZ_DEFAULT 15       /* FP_RESIZE_FREEZE was the default up to 0.9.1. Only while the graphics chip can't draw the
+                                         window directly in every frame, see flResize in flat_live.h */
 
 /* FlatteningPolicyReason bits (order of the strings in FlatteningPolicyData::stringify, "unknown" = 1). */
 #define FP_REASON_CHANGE        0x40u       /* CA context committed */
@@ -127,8 +128,10 @@ static inline void fmInit(FmTable *t) {
     t->magic = FM_MAGIC;
 }
 
-/* Records the window's origin at time `now` and tells whether it is moving. */
-static inline int fmUpdate(FmTable *t, uintptr_t rec, double x, double y, double now) {
+/* Records the window's origin at time `now` and tells whether it is moving. resized: the window's size changed in this
+   update, so a new origin is no movement; 1 = it is drawn directly, 2 = from an image, which is then also used in the
+   updates between two resize steps. */
+static inline int fmUpdate(FmTable *t, uintptr_t rec, double x, double y, double now, int resized) {
     FmWin *w = 0, *oldest = 0;
     for (uint32_t i = 0; i < t->n && i < FM_MAX; i++) {
         if (t->w[i].rec == rec) { w = &t->w[i]; break; }
@@ -138,7 +141,7 @@ static inline int fmUpdate(FmTable *t, uintptr_t rec, double x, double y, double
         if (t->n < FM_MAX) w = &t->w[t->n++];
         else if (oldest && now - oldest->seenAt > FM_FORGET) w = oldest;
         else return 0;
-        w->rec = rec; w->x = x; w->y = y; w->movedAt = 0; w->seenAt = now;
+        w->rec = rec; w->x = x; w->y = y; w->movedAt = resized == 2 ? now : 0; w->seenAt = now;
         return 0;
     }
     int fresh = now - w->seenAt <= FM_GAP;
@@ -146,6 +149,7 @@ static inline int fmUpdate(FmTable *t, uintptr_t rec, double x, double y, double
         w->x = x; w->y = y;
         w->movedAt = fresh ? now : 0;
     }
+    if (resized) w->movedAt = resized == 2 ? now : 0;
     w->seenAt = now;
     return w->movedAt > 0 && now - w->movedAt < FM_HOLD;
 }

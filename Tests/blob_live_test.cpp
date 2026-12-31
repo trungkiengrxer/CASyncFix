@@ -260,7 +260,7 @@ int main() {
     uint8_t buf[4096];
     memcpy(buf, page, sizeof buf);
     memset(buf + caveOff, 0, sizeof buf - caveOff);
-    bool patched = fzPatchCave(*prof, buf, sizeof buf, fzFileOff(*prof, prof->cave), 0, 6000000, FP_REFRESH_HZ_DEFAULT, 15);
+    bool patched = fzPatchCave(*prof, buf, sizeof buf, fzFileOff(*prof, prof->cave), 0, 6000000, 0, 15);    // no refresh during animations: exact decisions to compare
     check(patched, "the fallback cave page of this machine accepts the build-independent blob");
     if (!patched) return 1;
     kern_return_t kr = mach_vm_protect(mach_task_self(), (mach_vm_address_t)page, 4096, false,
@@ -338,7 +338,15 @@ int main() {
         uint8_t d = update(2, CHANGE);
         r3 += d == 3; r4 += d == 4;
     }
-    check(r3 + r4 == 120 && r4 >= 20 && r4 <= 40, "live resize: about 15 re-renders per second, reuse in between");
+    check(r3 + r4 == 0, "live resize the GPU keeps up with: every update as SkyLight wants it");
+    r3 = r4 = 0;
+    for (int i = 0; i < 120; i++) {
+        at<uint32_t>(recBuf, prof->recDirtyOff) = 0x8;
+        uint8_t d = update(2, CHANGE);
+        r3 += d == 3; r4 += d == 4;
+        if (d != 3) now += 1.0 / 60;    // rendering the window takes two frames
+    }
+    check(r3 > 50 && r4 >= 10, "live resize the GPU is too slow for: from the image, refreshed now and then");
 
     force(0, WIN); force(REC, 0);
     check(true, "null record or window: no crash");

@@ -7,7 +7,7 @@ set -euo pipefail
 cd "${0:A:h}"
 OUT=${TMPDIR:-/tmp}/casync-freeze-blob; mkdir -p $OUT
 CFLAGS=(-arch x86_64 -Oz -ffreestanding -fno-stack-protector -fno-builtin -fno-asynchronous-unwind-tables
-        -fno-unwind-tables -fPIC -mno-red-zone -fno-jump-tables -D_FORTIFY_SOURCE=0 -DFZ_PROBE=${FZ_PROBE:-0}
+        -fno-unwind-tables -fPIC -mno-red-zone -fno-jump-tables -D_FORTIFY_SOURCE=0 -DFZ_PROBE=${FZ_PROBE:-0} -DFZ_FREEZE=${FZ_FREEZE:-0}
         -Wall -Werror -c)
 clang $CFLAGS thunk.s -o $OUT/thunk.o
 clang $CFLAGS blob.c -o $OUT/blob.o

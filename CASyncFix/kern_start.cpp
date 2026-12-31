@@ -61,7 +61,7 @@ static bool loggedPatch {false};
 static bool loggedFlush {false};
 static uint32_t flushEvery {256};
 // Off by default since 0.7.0: with a 2 ms budget the freeze made the Dock flicker and nothing smoother, and its blob
-// wrapper costs 3.5-6.4% of WindowServer's main thread (one mach_vm_region per window prepare). casyncfreeze=2 to enable.
+// wrapper costs 3.5-6.4% of WindowServer's main thread (one mach_vm_region per window prepare). casyncfreeze=2 to enable, in a blob built with FZ_FREEZE=1.
 static uint32_t freezeMode {0};
 static uint32_t freezeBudgetMs {6};
 static bool loggedFreeze[3] {};
@@ -74,7 +74,7 @@ static bool loggedFreeze[3] {};
 // is held back and rendered once when the content settles (flat_policy.h, freeze_blob/blob.c fz_force); 0: off.
 static uint32_t glassMode {1};
 static uint32_t flatAnimHz {FP_REFRESH_HZ_DEFAULT};     // casyncflathz=N (0-60): content refresh while animated, 0 = frozen
-static uint32_t flatResizeHz {FP_RESIZE_HZ_DEFAULT};    // casyncresizehz=N: 0 = stock resize, 1-60 = refresh rate, 61 = old image until the resize pauses
+static uint32_t flatResizeHz {FP_RESIZE_HZ_DEFAULT};    // casyncresizehz=N: 0 = stock resize, 1-60 = refresh rate if the GPU is too slow to render every step, 61 = old image until the resize pauses
 static bool loggedGlass {false};
 // Off by default: the 0.6.1 probe showed CoreDisplay on the Intel path ignores the present time (every frame goes up at
 // the next vblank, glass == S for 99% of frames), so this patch has no effect here. casyncahead=1 to enable.

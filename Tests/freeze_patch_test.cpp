@@ -87,6 +87,13 @@ int main() {
                   rd64(&cv[off + fzOffConfig + 0x90]) == bp.addrFlatOnce - bp.caveStart &&
                   !fzPatchCave(bp, cv.data(), cv.size(), fzFileOff(bp, bp.cave), 2, 6000000);
         }
+        if (bp.caveSize < fzBlobLen) {      // a build whose cave is too small for the blob keeps QuartzCore only
+            std::vector<uint8_t> fp2(PAGE, 0), cv2(PAGE, 0);
+            memcpy(&fp2[bp.flat.pageOff], bp.flat.find, bp.flat.len); memcpy(&cv2[bp.cave.pageOff], bp.cave.find, bp.cave.len);
+            check(!fzProfileCaveValid(bp) && !fzPatchFlat(bp, fp2.data(), PAGE, fzFileOff(bp, bp.flat)) &&
+                  !fzPatchCave(bp, cv2.data(), PAGE, fzFileOff(bp, bp.cave), 0, 6000000), "cave too small: neither half of the pair is written");
+            continue;
+        }
         snprintf(msg, sizeof msg, "fzProfiles[%zu] (%s): valid cave, calls/apply/flat/cave rel32 & idempotent", idx, bp.build);
         check(ok, msg);
     }
@@ -197,7 +204,7 @@ int main() {
         check(fzPatchCave(prof, q.data(), q.size(), fzFileOff(prof, prof.cave), 0, 6000000, 4, 30) &&
               rd32(&q[caveOff + fzOffConfig + 0x10]) == 4 && rd32(&q[caveOff + fzOffConfig + 0x14]) == 30,
               "cave: boot-arg refresh rates written");
-        check(rd32(&fzBlob[fzOffConfig + 0x10]) == 0 && rd32(&fzBlob[fzOffConfig + 0x14]) == FP_RESIZE_FREEZE,
+        check(rd32(&fzBlob[fzOffConfig + 0x10]) == FP_REFRESH_HZ_DEFAULT && rd32(&fzBlob[fzOffConfig + 0x14]) == FP_RESIZE_HZ_DEFAULT,
               "blob carries the same default rates");
     }
     {   // Multi-build synthetic test 1: 26.3-style %rbx profile (7-byte apply cmpl, -0x2f8 spill, different pkg offsets)
